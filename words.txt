@@ -1,0 +1,26 @@
+# Words Duck Bleeper flags automatically. You still review every one before rendering.
+# One per line. A plain word matches that word plus endings like -s, -ed, -ing, -er
+# ("damn" also catches "damned").
+# Start a line with * to match it ANYWHERE inside a word ("*fuck" also catches
+# "motherfucker"). Don't use * on short words like "ass", or "grass" and "pass" will match.
+# Edit this file, then re-transcribe a video to re-flag it.
+
+*fuck
+*shit
+*bitch
+*goddam
+*asshole
+*dumbass
+*jackass
+*bullshit
+*cunt
+damn
+dammit
+damnit
+hell
+ass
+bastard
+dick
+piss
+crap
+christ

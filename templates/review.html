@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Review – {{ name }}</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="review">
+<header>
+  <h1><a href="/">🦆</a> {{ name }}</h1>
+  <div class="controls">
+    <label><input type="radio" name="mode" value="bleep"> Bleep</label>
+    <label><input type="radio" name="mode" value="mute"> Mute</label>
+    <label title="Extra time added before and after each marked word">Padding
+      <input type="range" id="pad" min="0" max="0.5" step="0.02"> <span id="padv"></span>s</label>
+    <label><input type="checkbox" id="preview" checked> Preview censoring</label>
+    <span id="saved" class="hint"></span>
+    <button id="render" class="primary">Render clean copy</button>
+  </div>
+</header>
+
+<div class="layout">
+  <section class="left">
+    <video id="v" src="/video/{{ name|urlencode }}" controls playsinline preload="auto"></video>
+    <div class="bar">
+      <button id="markHere" title="Shortcut: M">+ Mark here (M)</button>
+      <span class="hint">Space = play/pause · ←/→ = skip 3s · click a word to mark/unmark · double-click a word to play it</span>
+    </div>
+    <div id="result" hidden>
+      <h3>Clean copy</h3>
+      <video id="out" controls playsinline></video>
+      <p class="hint">Saved to <code>{{ output_dir }}</code></p>
+    </div>
+    <div class="legend">
+      <span class="w marked">marked</span>
+      <span class="w flagged">auto-flagged, unmarked</span>
+      <span class="w low">unsure what was said</span>
+      <span class="w cur">playing now</span>
+    </div>
+    <div id="transcript"></div>
+  </section>
+
+  <aside>
+    <h3>Spots to censor <span id="count"></span></h3>
+    <ul id="marks"></ul>
+    <p class="hint">Missed a word? Pause near it and press <b>M</b>, then adjust the start and end times.</p>
+  </aside>
+</div>
+
+<script>
+const NAME = {{ name|tojson }};
+const $ = s => document.querySelector(s);
+const v = $('#v');
+let D, words, marked, manual, flagged;
+const fmt = t => { t = Math.max(0, t); const m = Math.floor(t/60), s = (t%60).toFixed(1).padStart(4,'0'); return `${m}:${s}`; };
+
+async function load() {
+  D = await (await fetch('/api/data/' + encodeURIComponent(NAME))).json();
+  words = D.words; marked = new Set(D.marked); manual = D.manual || []; flagged = new Set(D.flagged);
+  document.querySelector(`input[name=mode][value=${D.mode}]`).checked = true;
+  $('#pad').value = D.pad; $('#padv').textContent = (+D.pad).toFixed(2);
+  drawTranscript(); drawMarks();
+}
+
+function drawTranscript() {
+  const el = $('#transcript'); el.innerHTML = '';
+  if (!words.length) { el.innerHTML = '<p class="hint">No speech found. You can still add spots with “Mark here”.</p>'; return; }
+  let line = null, prevEnd = -99;
+  words.forEach(w => {
+    if (!line || w.s - prevEnd > 1.2) {
+      line = document.createElement('p');
+      const ts = document.createElement('span'); ts.className = 'ts'; ts.textContent = fmt(w.s);
+      ts.onclick = () => { v.currentTime = Math.max(0, w.s - 0.5); v.play(); };
+      line.appendChild(ts); el.appendChild(line);
+    }
+    const sp = document.createElement('span');
+    sp.className = 'w'; sp.textContent = w.w; sp.dataset.i = w.i;
+    sp.title = `${fmt(w.s)} – ${fmt(w.e)}  (confidence ${Math.round(w.p*100)}%)`;
+    sp.onclick = () => { marked.has(w.i) ? marked.delete(w.i) : marked.add(w.i); styleWord(sp); changed(); };
+    sp.ondblclick = e => { e.preventDefault(); playAround(w.s, w.e); };
+    styleWord(sp); line.appendChild(sp); line.appendChild(document.createTextNode(' '));
+    prevEnd = w.e;
+  });
+}
+function styleWord(sp) {
+  const i = +sp.dataset.i;
+  sp.classList.toggle('marked', marked.has(i));
+  sp.classList.toggle('flagged', flagged.has(i) && !marked.has(i));
+  sp.classList.toggle('low', words[i].p < 0.5);
+}
+
+function ranges() {
+  const pad = +$('#pad').value, r = [];
+  marked.forEach(i => r.push([words[i].s - pad, words[i].e + pad]));
+  manual.forEach(([s, e]) => r.push([+s, +e]));
+  r.sort((a, b) => a[0] - b[0]);
+  const m = [];
+  r.forEach(([a, b]) => { a = Math.max(0, a); if (b <= a) return;
+    if (m.length && a <= m[m.length-1][1]) m[m.length-1][1] = Math.max(m[m.length-1][1], b); else m.push([a, b]); });
+  return m;
+}
+
+function drawMarks() {
+  const items = [];
+  marked.forEach(i => items.push({t: words[i].s, kind: 'word', i}));
+  manual.forEach((r, k) => items.push({t: +r[0], kind: 'manual', k}));
+  items.sort((a, b) => a.t - b.t);
+  $('#count').textContent = `(${items.length})`;
+  const ul = $('#marks'); ul.innerHTML = '';
+  items.forEach(it => {
+    const li = document.createElement('li');
+    if (it.kind === 'word') {
+      const w = words[it.i];
+      li.innerHTML = `<button class="play">▶</button><span class="mw">${w.w}</span><span class="mt">${fmt(w.s)}</span><button class="x" title="Remove">✕</button>`;
+      li.querySelector('.play').onclick = () => playAround(w.s, w.e);
+      li.querySelector('.mw').onclick = () => { const sp = document.querySelector(`.w[data-i="${it.i}"]`); sp && sp.scrollIntoView({block:'center'}); };
+      li.querySelector('.x').onclick = () => { marked.delete(it.i); const sp = document.querySelector(`.w[data-i="${it.i}"]`); sp && styleWord(sp); changed(); };
+    } else {
+      const r = manual[it.k];
+      li.innerHTML = `<button class="play">▶</button><span class="mw">manual</span>
+        <input type="number" step="0.1" min="0" value="${(+r[0]).toFixed(2)}"> –
+        <input type="number" step="0.1" min="0" value="${(+r[1]).toFixed(2)}"><button class="x" title="Remove">✕</button>`;
+      const [a, b] = li.querySelectorAll('input');
+      a.onchange = () => { r[0] = +a.value; changed(); };
+      b.onchange = () => { r[1] = +b.value; changed(); };
+      li.querySelector('.play').onclick = () => playAround(+r[0], +r[1]);
+      li.querySelector('.x').onclick = () => { manual.splice(it.k, 1); changed(); };
+    }
+    ul.appendChild(li);
+  });
+}
+
+let saveTimer;
+function changed() {
+  drawMarks(); $('#saved').textContent = 'Saving…'; $('#result').hidden = true;
+  clearTimeout(saveTimer); saveTimer = setTimeout(save, 400);
+}
+async function save() {
+  const mode = document.querySelector('input[name=mode]:checked').value;
+  await fetch('/api/save/' + encodeURIComponent(NAME), {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({marked: [...marked], manual, mode, pad: +$('#pad').value})});
+  $('#saved').textContent = 'Saved';
+}
+
+// ---- playback, live preview of mute/bleep, current-word highlight
+let stopAt = null, actx, osc, gain;
+function playAround(s, e) { v.currentTime = Math.max(0, s - 1.5); stopAt = e + 1.5; ensureAudio(); v.play(); }
+function ensureAudio() {
+  if (actx) return;
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  osc = actx.createOscillator(); osc.frequency.value = 1000;
+  gain = actx.createGain(); gain.gain.value = 0;
+  osc.connect(gain).connect(actx.destination); osc.start();
+}
+v.addEventListener('play', ensureAudio);
+let curEl = null, R = [];
+function tick() {
+  const t = v.currentTime;
+  if (stopAt !== null && t >= stopAt) { v.pause(); stopAt = null; }
+  const inside = $('#preview').checked && R.some(([a, b]) => t >= a && t < b) && !v.paused;
+  const bleep = document.querySelector('input[name=mode]:checked')?.value === 'bleep';
+  v.muted = inside;
+  if (gain) gain.gain.value = inside && bleep ? 0.12 : 0;
+  // current word (binary search)
+  if (words && words.length) {
+    let lo = 0, hi = words.length - 1, f = -1;
+    while (lo <= hi) { const mid = (lo + hi) >> 1; if (words[mid].s <= t) { f = mid; lo = mid + 1; } else hi = mid - 1; }
+    const el = f >= 0 && t <= words[f].e + 0.3 ? document.querySelector(`.w[data-i="${f}"]`) : null;
+    if (el !== curEl) { curEl && curEl.classList.remove('cur'); el && el.classList.add('cur'); curEl = el; }
+  }
+  requestAnimationFrame(tick);
+}
+setInterval(() => { if (words) R = ranges(); }, 150);
+requestAnimationFrame(tick);
+
+// ---- controls
+$('#pad').oninput = () => { $('#padv').textContent = (+$('#pad').value).toFixed(2); changed(); };
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = changed);
+$('#markHere').onclick = () => { const t = v.currentTime; manual.push([Math.max(0, t - 0.6), t + 0.4]); changed(); };
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type === 'number') return;
+  if (e.code === 'Space') { e.preventDefault(); v.paused ? v.play() : v.pause(); }
+  else if (e.key === 'm' || e.key === 'M') $('#markHere').click();
+  else if (e.key === 'ArrowLeft') v.currentTime = Math.max(0, v.currentTime - 3);
+  else if (e.key === 'ArrowRight') v.currentTime += 3;
+});
+$('#render').onclick = async () => {
+  clearTimeout(saveTimer); await save();
+  const btn = $('#render'); btn.disabled = true; btn.textContent = 'Rendering…';
+  await fetch('/api/render/' + encodeURIComponent(NAME), {method: 'POST'});
+  const poll = setInterval(async () => {
+    const j = await (await fetch('/api/job/' + encodeURIComponent(NAME))).json();
+    if (j.state === 'rendering') return;
+    clearInterval(poll); btn.disabled = false; btn.textContent = 'Render clean copy';
+    if (j.state === 'error') { alert('Render failed:\n' + j.msg); return; }
+    $('#out').src = '/out/' + encodeURIComponent(NAME) + '?t=' + Date.now();
+    $('#result').hidden = false; $('#result').scrollIntoView({behavior: 'smooth'});
+  }, 700);
+};
+load();
+</script>
+</body>
+</html>
