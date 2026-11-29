@@ -2,32 +2,80 @@
 
 Run with ./start.command (or: python3 app.py) and open http://127.0.0.1:5055
 """
+import hashlib
+import hmac
 import json
 import os
 import queue
 import re
+import shutil
 import subprocess
 import threading
 import time
 import webbrowser
+from datetime import timedelta
 
-from flask import Flask, abort, jsonify, render_template, request, send_file
+from flask import (Flask, abort, jsonify, redirect, render_template, request,
+                   send_file, session, url_for)
+from werkzeug.utils import secure_filename
 
 BASE = os.path.dirname(os.path.abspath(__file__))
-VIDEOS = os.path.join(BASE, "videos")
-WORK = os.path.join(BASE, "work")
-OUTPUT = os.path.join(BASE, "output")
-WORDS_FILE = os.path.join(BASE, "words.txt")
+# On Railway, set DATA_DIR to the volume mount (e.g. /data) so files survive redeploys.
+DATA = os.environ.get("DATA_DIR") or os.environ.get("RAILWAY_VOLUME_MOUNT_PATH") or BASE
+VIDEOS = os.path.join(DATA, "videos")
+WORK = os.path.join(DATA, "work")
+OUTPUT = os.path.join(DATA, "output")
+UPLOADS = os.path.join(DATA, "uploads")   # partial uploads in progress
+_custom_words = os.path.join(DATA, "words.txt")
+WORDS_FILE = _custom_words if os.path.exists(_custom_words) else os.path.join(BASE, "words.txt")
 VIDEO_EXTS = (".mov", ".mp4", ".m4v")
 PORT = int(os.environ.get("PORT", "5055"))
+PASSWORD = os.environ.get("APP_PASSWORD", "")
+HOSTED = bool(os.environ.get("RAILWAY_ENVIRONMENT") or os.environ.get("HOSTED"))
 
 # A light hint so Whisper writes swear words out instead of "f***" or skipping them.
 PROMPT = "Hunters talking in a duck blind. Verbatim transcript, including swearing."
 
-for d in (VIDEOS, WORK, OUTPUT):
+for d in (VIDEOS, WORK, OUTPUT, UPLOADS):
     os.makedirs(d, exist_ok=True)
+# Keep downloaded speech models on the volume so they download only once.
+os.environ.setdefault("HF_HOME", os.path.join(DATA, "models"))
 
 app = Flask(__name__)
+app.secret_key = os.environ.get("SECRET_KEY") or hashlib.sha256(
+    ("duck-bleeper:" + PASSWORD).encode()).hexdigest()
+app.permanent_session_lifetime = timedelta(days=60)
+app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+app.config["SESSION_COOKIE_SECURE"] = HOSTED
+
+
+@app.before_request
+def require_login():
+    if not PASSWORD or request.endpoint in ("login", "static", "health"):
+        return None
+    if session.get("ok"):
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify(error="login required"), 401
+    return redirect(url_for("login"))
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    error = ""
+    if request.method == "POST":
+        if hmac.compare_digest(request.form.get("password", ""), PASSWORD):
+            session.permanent = True
+            session["ok"] = True
+            return redirect(url_for("index"))
+        time.sleep(1)
+        error = "Wrong password"
+    return render_template("login.html", error=error)
+
+
+@app.route("/health")
+def health():
+    return "ok"
 jobs = {}            # video name -> {"state", "progress", "msg"}
 jobs_lock = threading.Lock()
 transcribe_q = queue.Queue()
@@ -153,7 +201,9 @@ def is_swear(word, exact, anywhere):
 def get_model(size):
     if size not in _models:
         from faster_whisper import WhisperModel
-        _models[size] = WhisperModel(size, device="cpu", compute_type="int8")
+        threads = int(os.environ.get("WHISPER_THREADS", "0"))  # 0 = library default
+        _models[size] = WhisperModel(size, device="cpu", compute_type="int8",
+                                     cpu_threads=threads)
     return _models[size]
 
 
@@ -279,7 +329,8 @@ def render_async(name):
 
 @app.route("/")
 def index():
-    return render_template("index.html", videos_dir=VIDEOS, output_dir=OUTPUT)
+    return render_template("index.html", videos_dir=VIDEOS, output_dir=OUTPUT,
+                           hosted=HOSTED, login=bool(PASSWORD))
 
 
 @app.route("/review/<path:name>")
@@ -287,7 +338,7 @@ def review(name):
     check_name(name)
     if not load_data(name):
         abort(404)
-    return render_template("review.html", name=name, output_dir=OUTPUT)
+    return render_template("review.html", name=name, output_dir=OUTPUT, hosted=HOSTED)
 
 
 @app.route("/video/<path:name>")
@@ -302,7 +353,64 @@ def out_video(name):
     p = os.path.join(OUTPUT, output_name(name))
     if not os.path.exists(p):
         abort(404)
+    if request.args.get("dl"):
+        return send_file(p, conditional=True, as_attachment=True,
+                         download_name=output_name(name))
     return send_file(p, conditional=True)
+
+
+@app.route("/api/upload", methods=["POST"])
+def api_upload():
+    """Chunked upload: the browser sends the file in pieces so big iPhone videos
+    don't hit request size or time limits. Each piece says where it starts."""
+    name = secure_filename(request.args.get("name", ""))
+    if not name or not name.lower().endswith(VIDEO_EXTS):
+        return jsonify(error="Only .mov, .mp4 or .m4v files"), 400
+    try:
+        offset = int(request.args["offset"])
+        total = int(request.args["total"])
+    except (KeyError, ValueError):
+        abort(400)
+    part = os.path.join(UPLOADS, name + ".part")
+    have = os.path.getsize(part) if os.path.exists(part) else 0
+    if offset == 0 and have:
+        os.remove(part)
+        have = 0
+    if offset != have:                       # out of sync: tell the browser where to resume
+        return jsonify(error="offset", have=have), 409
+    with open(part, "ab") as f:
+        shutil.copyfileobj(request.stream, f, 1024 * 1024)
+    have = os.path.getsize(part)
+    if have >= total:
+        dest = os.path.join(VIDEOS, name)
+        base, ext = os.path.splitext(name)
+        n = 2
+        while os.path.exists(dest):
+            dest = os.path.join(VIDEOS, "%s_%d%s" % (base, n, ext))
+            n += 1
+        os.replace(part, dest)
+        return jsonify(ok=True, done=True, name=os.path.basename(dest))
+    return jsonify(ok=True, have=have)
+
+
+@app.route("/api/delete/<path:name>", methods=["POST"])
+def api_delete(name):
+    check_name(name)
+    with jobs_lock:
+        if jobs.get(name, {}).get("state") in ("queued", "transcribing", "rendering"):
+            return jsonify(error="busy"), 409
+        jobs.pop(name, None)
+    for p in (os.path.join(VIDEOS, name), work_path(name),
+              os.path.join(OUTPUT, output_name(name))):
+        if os.path.exists(p):
+            os.remove(p)
+    return jsonify(ok=True)
+
+
+@app.route("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
 
 
 @app.route("/api/status")
@@ -391,7 +499,12 @@ def api_job(name):
 
 
 if __name__ == "__main__":
-    if not os.environ.get("NO_BROWSER"):
-        threading.Timer(1.2, lambda: webbrowser.open("http://127.0.0.1:%d" % PORT)).start()
-    print("\n  Duck Bleeper running at http://127.0.0.1:%d  (Ctrl+C to quit)\n" % PORT)
-    app.run(host="127.0.0.1", port=PORT, threaded=True)
+    if HOSTED:
+        # Started without gunicorn on a server: listen on all interfaces so the proxy can reach us.
+        print("Duck Bleeper listening on 0.0.0.0:%d, data in %s" % (PORT, DATA))
+        app.run(host="0.0.0.0", port=PORT, threaded=True)
+    else:
+        if not os.environ.get("NO_BROWSER"):
+            threading.Timer(1.2, lambda: webbrowser.open("http://127.0.0.1:%d" % PORT)).start()
+        print("\n  Duck Bleeper running at http://127.0.0.1:%d  (Ctrl+C to quit)\n" % PORT)
+        app.run(host="127.0.0.1", port=PORT, threaded=True)
