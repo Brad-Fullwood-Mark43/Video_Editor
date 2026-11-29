@@ -6,3 +6,4 @@ youtube-transcript-api>=1.2
 yt-dlp[default]>=2025.11
 deno>=2.0
 requests>=2.28
+av>=11,<19  # PyAV 19 removed an option faster-whisper 1.2.1 still uses
