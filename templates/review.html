@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Review – {{ name }}</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
@@ -29,7 +30,8 @@
     <div id="result" hidden>
       <h3>Clean copy</h3>
       <video id="out" controls playsinline></video>
-      <p class="hint">Saved to <code>{{ output_dir }}</code></p>
+      <p><a class="btn primary" href="/out/{{ name|urlencode }}?dl=1">⬇ Download clean copy</a>
+      {% if not hosted %}<span class="hint">Also saved to <code>{{ output_dir }}</code></span>{% endif %}</p>
     </div>
     <div class="legend">
       <span class="w marked">marked</span>
@@ -146,13 +148,14 @@ async function save() {
 let stopAt = null, actx, osc, gain;
 function playAround(s, e) { v.currentTime = Math.max(0, s - 1.5); stopAt = e + 1.5; ensureAudio(); v.play(); }
 function ensureAudio() {
-  if (actx) return;
+  if (actx) { if (actx.state === 'suspended') actx.resume(); return; }
   actx = new (window.AudioContext || window.webkitAudioContext)();
   osc = actx.createOscillator(); osc.frequency.value = 1000;
   gain = actx.createGain(); gain.gain.value = 0;
   osc.connect(gain).connect(actx.destination); osc.start();
 }
 v.addEventListener('play', ensureAudio);
+document.addEventListener('pointerdown', ensureAudio);  // iPhone only allows sound after a tap
 let curEl = null, R = [];
 function tick() {
   const t = v.currentTime;

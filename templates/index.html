@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Duck Bleeper</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
@@ -17,54 +18,121 @@
       </select>
     </label>
     <button id="all">Transcribe all new</button>
+    {% if login %}<a class="hdr-link" href="/logout">Log out</a>{% endif %}
   </div>
 </header>
 <main>
+  <div id="drop" class="drop">
+    <label class="btn primary">Upload videos
+      <input id="file" type="file" accept="video/*,.mov,.mp4,.m4v" multiple hidden>
+    </label>
+    <span class="hint">or drag .mov files here. Big files upload in pieces, so keep this page open until they finish.</span>
+    <div id="uploads"></div>
+  </div>
+  {% if not hosted %}
   <p class="hint">Videos are read from <code>{{ videos_dir }}</code>. Clean copies are saved to <code>{{ output_dir }}</code>.</p>
+  {% else %}
+  <p class="hint">On iPhone, choosing from Photos may hand over a compressed copy. For full quality, save the video to Files first and pick it from there.</p>
+  {% endif %}
   <table>
-    <thead><tr><th>Video</th><th>Status</th><th>Flagged</th><th>Marked</th><th></th></tr></thead>
+    <thead><tr><th>Video</th><th>Status</th><th class="num">Flagged</th><th class="num">Marked</th><th></th></tr></thead>
     <tbody id="rows"><tr><td colspan="5">Loading…</td></tr></tbody>
   </table>
-  <p class="hint" id="empty" hidden>No videos yet. Copy your .mov files into the <b>videos</b> folder, then refresh this page.</p>
+  <p class="hint" id="empty" hidden>No videos yet. Upload some to get started.</p>
 </main>
 <script>
 const $ = s => document.querySelector(s);
 const enc = encodeURIComponent;
+const esc = s => s.replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function badge(r) {
   if (r.state === 'queued') return '<span class="b wait">Queued</span>';
-  if (r.state === 'transcribing') return `<span class="b busy">Transcribing ${r.progress}%</span> <small>${r.msg||''}</small>`;
+  if (r.state === 'transcribing') return `<span class="b busy">Transcribing ${r.progress}%</span> <small>${esc(r.msg||'')}</small>`;
   if (r.state === 'rendering') return '<span class="b busy">Rendering…</span>';
-  if (r.state === 'error') return `<span class="b err">Error</span> <small>${r.msg}</small>`;
+  if (r.state === 'error') return `<span class="b err">Error</span> <small>${esc(r.msg)}</small>`;
   if (r.state === 'ready') return '<span class="b ok">Ready to review</span>';
   if (r.state === 'rendered') return '<span class="b done">Clean copy saved</span>';
   return '<span class="b">Not transcribed</span>';
 }
 function transcribe(names) {
+  if (!names.length) return;
   fetch('/api/transcribe', {method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({names, model: $('#model').value})}).then(refresh);
 }
 async function refresh() {
-  const rows = await (await fetch('/api/status')).json();
+  const res = await fetch('/api/status');
+  if (res.status === 401) { location.href = '/login'; return; }
+  const rows = await res.json();
   $('#empty').hidden = rows.length > 0;
   $('#rows').innerHTML = rows.map(r => {
     const busy = ['queued','transcribing','rendering'].includes(r.state);
-    const hasData = r.flagged !== null;
+    const hasData = r.flagged !== null, n = esc(r.name);
     return `<tr>
-      <td>${r.name}</td><td>${badge(r)}</td>
-      <td>${hasData ? r.flagged : ''}</td><td>${hasData ? r.marked : ''}</td>
+      <td class="name">${n}</td><td>${badge(r)}</td>
+      <td class="num">${hasData ? r.flagged : ''}</td><td class="num">${hasData ? r.marked : ''}</td>
       <td class="act">
+        ${r.state === 'rendered' ? `<a class="btn" href="/out/${enc(r.name)}?dl=1">⬇ Download clean</a>` : ''}
         ${hasData && !busy ? `<a class="btn primary" href="/review/${enc(r.name)}">Review</a>` : ''}
-        ${!busy ? `<button data-n="${r.name}" class="tx">${hasData ? 'Re-transcribe' : 'Transcribe'}</button>` : ''}
+        ${!busy ? `<button data-n="${n}" class="tx">${hasData ? 'Re-transcribe' : 'Transcribe'}</button>` : ''}
+        ${!busy ? `<button data-n="${n}" class="del" title="Delete this video and its clean copy">🗑</button>` : ''}
       </td></tr>`;
-  }).join('') || '';
+  }).join('');
   document.querySelectorAll('.tx').forEach(b => b.onclick = () => {
-    if (b.textContent === 'Re-transcribe' && !confirm('Re-transcribing replaces your word marks for this video (manual ranges are kept). Continue?')) return;
+    if (b.textContent === 'Re-transcribe' && !confirm('Re-transcribing replaces your word marks for this video (manual spots are kept). Continue?')) return;
     transcribe([b.dataset.n]);
+  });
+  document.querySelectorAll('.del').forEach(b => b.onclick = async () => {
+    if (!confirm(`Delete ${b.dataset.n} and its clean copy from Duck Bleeper? This can't be undone.`)) return;
+    await fetch('/api/delete/' + enc(b.dataset.n), {method: 'POST'}); refresh();
   });
   window._rows = rows;
 }
 $('#all').onclick = () => transcribe((window._rows||[]).filter(r => r.state === 'new').map(r => r.name));
-refresh(); setInterval(refresh, 2000);
+
+// ---- chunked uploads
+const CHUNK = 16 * 1024 * 1024;
+let uploading = 0;
+async function uploadFile(file) {
+  const row = document.createElement('div'); row.className = 'up';
+  row.innerHTML = `<span>${esc(file.name)}</span><progress max="100" value="0"></progress><small></small>`;
+  $('#uploads').appendChild(row);
+  const bar = row.querySelector('progress'), note = row.querySelector('small');
+  let offset = 0, tries = 0;
+  while (offset < file.size || file.size === 0) {
+    const piece = file.slice(offset, offset + CHUNK);
+    try {
+      const r = await fetch(`/api/upload?name=${enc(file.name)}&offset=${offset}&total=${file.size}`,
+        {method: 'POST', body: piece, headers: {'Content-Type': 'application/octet-stream'}});
+      const j = await r.json();
+      if (r.status === 409 && j.have !== undefined) { offset = j.have; continue; }
+      if (!r.ok) throw new Error(j.error || r.status);
+      tries = 0;
+      if (j.done) { bar.value = 100; note.textContent = 'Uploaded'; return j.name; }
+      offset = j.have;
+      bar.value = Math.floor(offset / file.size * 100);
+      note.textContent = `${(offset/1048576).toFixed(0)} / ${(file.size/1048576).toFixed(0)} MB`;
+    } catch (e) {
+      if (++tries > 5) { note.textContent = 'Failed: ' + e.message; return null; }
+      note.textContent = 'Connection hiccup, retrying…';
+      await new Promise(r => setTimeout(r, 2000 * tries));
+    }
+    if (file.size === 0) break;
+  }
+}
+async function handleFiles(files) {
+  uploading++;
+  const done = [];
+  for (const f of files) { const n = await uploadFile(f); if (n) done.push(n); refresh(); }
+  uploading--;
+  if (done.length) transcribe(done);   // start transcribing right away
+}
+window.addEventListener('beforeunload', e => { if (uploading) { e.preventDefault(); e.returnValue = ''; } });
+$('#file').onchange = e => { handleFiles([...e.target.files]); e.target.value = ''; };
+const drop = $('#drop');
+['dragover','dragenter'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => handleFiles([...e.dataTransfer.files]));
+
+refresh(); setInterval(refresh, 2500);
 </script>
 </body>
 </html>

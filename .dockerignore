@@ -1,0 +1,9 @@
+.venv
+.git
+videos
+work
+output
+uploads
+models
+__pycache__
+*.zip
