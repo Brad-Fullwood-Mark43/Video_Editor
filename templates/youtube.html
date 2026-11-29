@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YouTube transcripts</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header>
+  <h1><a href="/">🦆</a> YouTube transcripts</h1>
+  <div class="controls">
+    <a class="hdr-link" href="/">← Video bleeper</a>
+  </div>
+</header>
+<main>
+  <div class="card-box">
+    <textarea id="urls" rows="4" placeholder="Paste YouTube links, one per line. Playlist links work too."></textarea>
+    <div class="row">
+      <button id="go" class="primary">Get transcripts</button>
+      <label class="hint">If a video has no captions, transcribe the audio with
+        <select id="model">
+          <option value="base.en">base (fastest)</option>
+          <option value="small.en" selected>small (balanced)</option>
+          <option value="medium.en">medium (most accurate, slow)</option>
+        </select>
+      </label>
+      <span id="note" class="hint"></span>
+    </div>
+  </div>
+
+  <div class="row between">
+    <div class="row">
+      <label><input type="checkbox" id="selAll"> Select all</label>
+      <label><input type="checkbox" id="ts" checked> Include timestamps</label>
+    </div>
+    <div class="row">
+      <button id="dlSel" disabled>⬇ Selected as one file</button>
+      <button id="dlAll">⬇ All as one file</button>
+    </div>
+  </div>
+
+  <table>
+    <thead><tr><th></th><th>Video</th><th>Status</th><th></th></tr></thead>
+    <tbody id="rows"><tr><td colspan="4">Loading…</td></tr></tbody>
+  </table>
+  <p class="hint" id="empty" hidden>No transcripts yet. Paste a link above.</p>
+  <p class="hint">Videos with captions finish in seconds. Videos without captions are downloaded and
+    transcribed on the server, which takes roughly a third of the video's length with the small model.</p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => (s || '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const SRC = {'captions': 'captions', 'auto-captions': 'auto captions', 'whisper': 'transcribed audio'};
+let rows = [], selected = new Set();
+const tsq = () => $('#ts').checked ? '' : 'ts=0';
+
+function status(r) {
+  if (r.state === 'queued') return '<span class="b wait">Queued</span>';
+  if (r.state === 'working') return `<span class="b busy">Working</span> <small>${esc(r.msg)}</small>`;
+  if (r.state === 'error') return `<span class="b err">Failed</span> <small>${esc(r.error)}</small>`;
+  if (r.state === 'ready') return `<span class="b done">Ready</span> <small>${(r.words||0).toLocaleString()} words · ${SRC[r.source] || ''}</small>`;
+  return esc(r.state || '');
+}
+async function refresh() {
+  const res = await fetch('/api/yt/list');
+  if (res.status === 401) { location.href = '/login'; return; }
+  rows = await res.json();
+  $('#empty').hidden = rows.length > 0;
+  [...selected].forEach(id => { if (!rows.find(r => r.id === id && r.state === 'ready')) selected.delete(id); });
+  $('#rows').innerHTML = rows.map(r => {
+    const ready = r.state === 'ready', q = tsq();
+    return `<tr>
+      <td>${ready ? `<input type="checkbox" class="sel" data-id="${r.id}" ${selected.has(r.id) ? 'checked' : ''}>` : ''}</td>
+      <td class="name"><a href="https://www.youtube.com/watch?v=${r.id}" target="_blank" rel="noopener">${esc(r.title || r.id)}</a>
+        ${r.channel ? `<br><small class="hint">${esc(r.channel)}</small>` : ''}</td>
+      <td>${status(r)}</td>
+      <td class="act"><div class="acts">
+        ${ready ? `<a class="btn" href="/yt/${r.id}.md?view=1&${q}" target="_blank">View</a>
+                   <a class="btn primary" href="/yt/${r.id}.md?${q}">⬇ .md</a>
+                   <a class="btn" href="/yt/${r.id}.txt?${q ? '' : 'ts=1'}">⬇ .txt</a>` : ''}
+        ${r.state === 'error' ? `<button class="retry" data-id="${r.id}">Retry</button>` : ''}
+        ${r.state !== 'working' ? `<button class="del" data-id="${r.id}" title="Remove">🗑</button>` : ''}
+      </div></td></tr>`;
+  }).join('');
+  document.querySelectorAll('.sel').forEach(c => c.onchange = () => {
+    c.checked ? selected.add(c.dataset.id) : selected.delete(c.dataset.id); syncSel(); });
+  document.querySelectorAll('.retry').forEach(b => b.onclick = async () => {
+    await fetch('/api/yt/retry/' + b.dataset.id, {method: 'POST'}); refresh(); });
+  document.querySelectorAll('.del').forEach(b => b.onclick = async () => {
+    if (!confirm('Remove this transcript?')) return;
+    await fetch('/api/yt/delete/' + b.dataset.id, {method: 'POST'}); refresh(); });
+  syncSel();
+}
+function syncSel() {
+  $('#dlSel').disabled = selected.size === 0;
+  $('#dlSel').textContent = `⬇ Selected (${selected.size}) as one file`;
+  const ready = rows.filter(r => r.state === 'ready');
+  $('#selAll').checked = ready.length > 0 && ready.every(r => selected.has(r.id));
+  $('#dlAll').disabled = ready.length === 0;
+}
+$('#selAll').onchange = e => {
+  rows.filter(r => r.state === 'ready').forEach(r => e.target.checked ? selected.add(r.id) : selected.delete(r.id));
+  refresh();
+};
+$('#ts').onchange = refresh;
+$('#dlSel').onclick = () => location.href = `/yt/combined.md?ids=${[...selected].join(',')}&${tsq()}`;
+$('#dlAll').onclick = () => location.href = `/yt/combined.md?${tsq()}`;
+$('#go').onclick = async () => {
+  const urls = $('#urls').value.trim();
+  if (!urls) return;
+  $('#go').disabled = true;
+  const r = await (await fetch('/api/yt/add', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({urls, model: $('#model').value})})).json();
+  $('#go').disabled = false;
+  const parts = [];
+  if (r.added.length) parts.push(`Added ${r.added.length}.`);
+  if (r.bad.length) parts.push(`Couldn't read: ${r.bad.join(', ')}`);
+  if (!r.added.length && !r.bad.length) parts.push('Already in the list.');
+  $('#note').textContent = parts.join(' ');
+  if (!r.bad.length) $('#urls').value = '';
+  refresh();
+};
+refresh(); setInterval(refresh, 2500);
+</script>
+</body>
+</html>

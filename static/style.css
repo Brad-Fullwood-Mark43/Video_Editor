@@ -58,8 +58,9 @@ aside h3 { margin:0 0 8px; font-size:15px; }
 .up span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .up progress { width:100%; }
 th.num, td.num { text-align:center; }
-td.act { display:flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; }
-td.name { word-break:break-all; }
+td.act { text-align:right; }
+.acts { display:inline-flex; gap:6px; justify-content:flex-end; flex-wrap:wrap; }
+td.name { overflow-wrap:anywhere; }
 body.login { display:grid; place-items:center; min-height:100vh; }
 .card { background:var(--card); padding:28px; border-radius:12px; display:grid; gap:12px; width:min(320px, 90vw);
   box-shadow:0 4px 20px rgba(0,0,0,.06); }
@@ -75,7 +76,14 @@ body.login { display:grid; place-items:center; min-height:100vh; }
   tr { padding:8px 4px; border-bottom:1px solid var(--line); }
   td { border:0; padding:4px 8px; }
   td.num { display:none; }
-  td.act { justify-content:flex-start; }
+  td.act { text-align:left; } .acts { justify-content:flex-start; }
   .up { grid-template-columns: 1fr; gap:2px; }
   video { max-height:40vh; }
 }
+.card-box { background:var(--card); border-radius:10px; padding:14px; margin-bottom:14px; display:grid; gap:10px; }
+.card-box textarea { width:100%; font:inherit; font-size:15px; padding:10px; border:1px solid var(--line); border-radius:7px; resize:vertical; }
+.row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+.row.between { justify-content:space-between; margin-bottom:10px; }
+td.name a { color:var(--ink); font-weight:600; text-decoration:none; }
+td.name a:hover { text-decoration:underline; }
+select { font:inherit; }

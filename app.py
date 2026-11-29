@@ -198,13 +198,17 @@ def is_swear(word, exact, anywhere):
 
 # ---------------------------------------------------------------- transcription
 
+_models_lock = threading.Lock()
+
+
 def get_model(size):
-    if size not in _models:
-        from faster_whisper import WhisperModel
-        threads = int(os.environ.get("WHISPER_THREADS", "0"))  # 0 = library default
-        _models[size] = WhisperModel(size, device="cpu", compute_type="int8",
-                                     cpu_threads=threads)
-    return _models[size]
+    with _models_lock:   # the video tool and the YouTube tool share models
+        if size not in _models:
+            from faster_whisper import WhisperModel
+            threads = int(os.environ.get("WHISPER_THREADS", "0"))  # 0 = library default
+            _models[size] = WhisperModel(size, device="cpu", compute_type="int8",
+                                         cpu_threads=threads)
+        return _models[size]
 
 
 def transcribe(name, size):
@@ -496,6 +500,11 @@ def api_job(name):
     check_name(name)
     with jobs_lock:
         return jsonify(jobs.get(name, {}))
+
+
+import youtube  # noqa: E402  (YouTube transcript tool; registers its own routes)
+
+yt_tool = youtube.register(app, DATA, lambda size: get_model(size), ffmpeg_exe)
 
 
 if __name__ == "__main__":

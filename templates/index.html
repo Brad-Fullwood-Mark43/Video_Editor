@@ -18,6 +18,7 @@
       </select>
     </label>
     <button id="all">Transcribe all new</button>
+    <a class="hdr-link" href="/youtube">YouTube transcripts →</a>
     {% if login %}<a class="hdr-link" href="/logout">Log out</a>{% endif %}
   </div>
 </header>
@@ -69,12 +70,12 @@ async function refresh() {
     return `<tr>
       <td class="name">${n}</td><td>${badge(r)}</td>
       <td class="num">${hasData ? r.flagged : ''}</td><td class="num">${hasData ? r.marked : ''}</td>
-      <td class="act">
+      <td class="act"><div class="acts">
         ${r.state === 'rendered' ? `<a class="btn" href="/out/${enc(r.name)}?dl=1">⬇ Download clean</a>` : ''}
         ${hasData && !busy ? `<a class="btn primary" href="/review/${enc(r.name)}">Review</a>` : ''}
         ${!busy ? `<button data-n="${n}" class="tx">${hasData ? 'Re-transcribe' : 'Transcribe'}</button>` : ''}
         ${!busy ? `<button data-n="${n}" class="del" title="Delete this video and its clean copy">🗑</button>` : ''}
-      </td></tr>`;
+      </div></td></tr>`;
   }).join('');
   document.querySelectorAll('.tx').forEach(b => b.onclick = () => {
     if (b.textContent === 'Re-transcribe' && !confirm('Re-transcribing replaces your word marks for this video (manual spots are kept). Continue?')) return;

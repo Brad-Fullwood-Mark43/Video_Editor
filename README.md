@@ -22,6 +22,8 @@ Optional variables:
 |---|---|
 | `SECRET_KEY` | Signs the login cookie. Defaults to a value derived from the password; changing the password logs everyone out. |
 | `WHISPER_THREADS` | CPU threads for transcription (default: library default). |
+| `YT_PROXY` | Proxy for YouTube requests, e.g. `http://user:pass@host:port`. Only needed if YouTube blocks the server. |
+| `YT_COOKIES` | Contents of a YouTube `cookies.txt` export, for audio downloads YouTube won't allow anonymously. |
 
 The first transcription downloads the speech model (~250 MB for "small", ~750 MB for "medium")
 to the volume, so it takes an extra minute or two once.
@@ -45,3 +47,16 @@ next to the app.
 - **Render clean copy**, then **Download**.
 - Edit `words.txt` to change what's auto-flagged. On Railway you can also put a `words.txt`
   at `/data/words.txt` to override the one in the repo.
+
+## YouTube transcripts
+
+Open **YouTube transcripts** from the top of the home page (or go to `/youtube`).
+
+- Paste one or more links (one per line). Playlist links add every video in the playlist.
+- Each video uses YouTube's own captions when there are any (seconds). If there are none, the
+  app downloads the audio and transcribes it with Whisper (slower, roughly a third of the video's
+  length with the small model).
+- Download a transcript as **.md** (title, channel, link, timestamped paragraphs) or **.txt**, or
+  select several and download them as **one combined Markdown file**, handy for giving to Claude.
+- YouTube sometimes blocks requests from cloud servers. If a video fails with a "blocking requests"
+  message, set `YT_PROXY` to a residential proxy and click **Retry**.
